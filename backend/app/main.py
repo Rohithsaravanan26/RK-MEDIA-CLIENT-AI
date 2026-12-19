@@ -64,6 +64,10 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.get("/")
+    def root():
+        return {"service": "rk-media-engine-api", "status": "ok", "mode": s.execution_mode, "health": "/health", "docs": "/docs"}
+
     @app.get("/health")
     def health():
         return {"status": "ok", "mode": s.execution_mode, "service": "rk-media-engine-api"}
