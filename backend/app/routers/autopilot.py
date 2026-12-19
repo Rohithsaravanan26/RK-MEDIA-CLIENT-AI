@@ -42,7 +42,7 @@ class AutopilotRunRequest(BaseModel):
     max_leads: int = Field(default=10, ge=1, le=25)
     countries: list[str] = Field(default_factory=lambda: ["US", "UK", "CA", "AU", "AE"])
     industries: list[str] = Field(default_factory=lambda: ["Event Production", "Wedding Production"])
-    provider: str = "youtube"  # real live YouTube Data API v3 ($0/mo free quota) by default
+    provider: str = "auto"  # auto picks best connected real source: serper_maps -> google_places -> youtube
 
 
 @router.get("/dashboard/today")
@@ -210,19 +210,33 @@ def run_autopilot(
     if ws.global_paused:
         raise HTTPException(status_code=400, detail="Engine is paused. Click Resume first.")
 
+    # Auto-select the highest-quality live discovery source connected on Render
+    from app.config import get_settings as _gs
+
+    _s = _gs()
+    chosen_provider = body.provider
+    if chosen_provider == "auto":
+        if _s.serper_api_key:
+            chosen_provider = "serper_maps"
+        elif _s.google_places_api_key:
+            chosen_provider = "google_places"
+        else:
+            chosen_provider = "youtube"
+
     # 1. Rotate city & niche automatically on every click so we ALWAYS discover fresh real companies!
     past_jobs = int(
         db.execute(select(func.count(DiscoveryJob.id)).where(DiscoveryJob.workspace_id == ws.id)).scalar_one()
     )
     rot_country, rot_city, rot_industry = pick_rotation_slot(past_jobs)
-    countries = [rot_country] if body.provider == "youtube" else body.countries
-    cities = [rot_city] if body.provider == "youtube" else []
-    industries = [rot_industry] if body.provider == "youtube" else body.industries
+    use_rotation = chosen_provider in ("youtube", "serper_maps", "google_places", "serper_search")
+    countries = [rot_country] if use_rotation else body.countries
+    cities = [rot_city] if use_rotation else []
+    industries = [rot_industry] if use_rotation else body.industries
 
     publish_event(
         ws.id,
         "autopilot.step",
-        {"step": 1, "total": 4, "message": f"Scanning real {rot_industry} teams in {rot_city} ({rot_country})..."},
+        {"step": 1, "total": 4, "message": f"Scanning real {rot_industry} teams in {rot_city} ({rot_country}) via {chosen_provider}..."},
     )
     job = run_discovery_job(
         db,
@@ -230,13 +244,13 @@ def run_autopilot(
         countries=countries,
         cities=cities,
         industries=industries,
-        provider=body.provider,
+        provider=chosen_provider,
         max_results=body.max_leads,
         actor_id=user.id,
     )
 
-    # Safety retry: if that slot was already all duplicates in live YouTube mode, immediately try the next city!
-    if job.items_created == 0 and body.provider == "youtube" and ws.execution_mode != "MOCK":
+    # Safety retry: if that slot was already all duplicates in live mode, immediately try the next city!
+    if job.items_created == 0 and use_rotation and ws.execution_mode != "MOCK":
         rot_country, rot_city, rot_industry = pick_rotation_slot(past_jobs + 1)
         publish_event(
             ws.id,
@@ -249,7 +263,7 @@ def run_autopilot(
             countries=[rot_country],
             cities=[rot_city],
             industries=[rot_industry],
-            provider="youtube",
+            provider=chosen_provider,
             max_results=body.max_leads,
             actor_id=user.id,
         )
@@ -271,7 +285,7 @@ def run_autopilot(
     drafts_created = 0
     social_created = 0
     skipped_reached = job.items_already_reached
-    from app.services.contacts import classify_email_syntax_and_mx, extract_public_contacts_from_html, fetch_public_website_safely
+    from app.services.contacts import classify_email_syntax_and_mx, enrich_website_multi_page
     from app.security import salted_hash
 
     for comp in candidates:
@@ -283,11 +297,14 @@ def run_autopilot(
         if comp.status == "NEW":
             publish_event(ws.id, "autopilot.step", {"step": 3, "total": 4, "message": f"AI researching {comp.display_name} & finding contacts..."})
             run_company_research(db, ws, comp)
-            # Best-effort safe public website contact enrichment (robots.txt + SSRF guarded)
+            # Multi-page safe public website contact enrichment (/, /contact, /about)
             if ws.execution_mode != "MOCK" and comp.website_url:
                 try:
-                    _u, html_txt = fetch_public_website_safely(comp.website_url)
-                    ext = extract_public_contacts_from_html(html_txt)
+                    ext = enrich_website_multi_page(comp.website_url)
+                    if ext.get("instagram_handle") and not comp.instagram_handle:
+                        comp.instagram_handle = ext["instagram_handle"]
+                    if ext.get("whatsapp_phone") and not comp.phone_e164:
+                        comp.phone_e164 = ext["whatsapp_phone"]
                     for em in ext.get("emails") or []:
                         exists_c = db.execute(select(Contact).where(Contact.company_id == comp.id, Contact.email_normalized == em)).scalar_one_or_none()
                         if not exists_c:

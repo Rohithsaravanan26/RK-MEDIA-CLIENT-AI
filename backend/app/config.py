@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     youtube_daily_quota_limit: int = 9500
     enable_google_places: bool = False
     google_places_api_key: str = ""
+    serper_api_key: str = ""
     hunter_api_key: str = ""
 
     # Gmail OAuth

@@ -104,11 +104,49 @@ def extract_public_contacts_from_html(html_text: str) -> dict:
     clean_text = re.sub(r"\s+", " ", clean_text).strip()
 
     has_editor_hiring = bool(re.search(r"\b(video editor|post[- ]production|reel editor|hiring.*editor)\b", clean_text, re.I))
+    wa_matches = re.findall(r"wa\.me/([0-9]{8,15})", html_text or "", re.I)
     return {
         "emails": emails[:5],
         "instagram_handle": ig_matches[0].lower() if ig_matches else None,
         "linkedin_url": li_matches[0] if li_matches else None,
         "youtube_url": yt_matches[0] if yt_matches else None,
+        "whatsapp_phone": f"+{wa_matches[0]}" if wa_matches else None,
         "has_editor_hiring": has_editor_hiring,
         "text_excerpt": clean_text[:3500],
     }
+
+
+def enrich_website_multi_page(base_url: str) -> dict:
+    """Safely inspects homepage, /contact, and /about to maximize real email, IG & WhatsApp discovery."""
+    combined: dict = {
+        "emails": [],
+        "instagram_handle": None,
+        "linkedin_url": None,
+        "youtube_url": None,
+        "whatsapp_phone": None,
+        "has_editor_hiring": False,
+        "text_excerpt": "",
+    }
+    seen_emails: set[str] = set()
+    parsed = urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    for candidate in (base_url, f"{origin}/contact", f"{origin}/about"):
+        try:
+            _u, html_txt = fetch_public_website_safely(candidate)
+            info = extract_public_contacts_from_html(html_txt)
+            for e in info.get("emails") or []:
+                if e not in seen_emails:
+                    seen_emails.add(e)
+                    combined["emails"].append(e)
+            for k in ("instagram_handle", "linkedin_url", "youtube_url", "whatsapp_phone"):
+                if not combined[k] and info.get(k):
+                    combined[k] = info[k]
+            combined["has_editor_hiring"] = combined["has_editor_hiring"] or bool(info.get("has_editor_hiring"))
+            if not combined["text_excerpt"]:
+                combined["text_excerpt"] = info.get("text_excerpt", "")
+            # Stop early once we have email + IG (saves bandwidth & keeps discovery fast!)
+            if combined["emails"] and combined["instagram_handle"]:
+                break
+        except Exception:
+            continue
+    return combined

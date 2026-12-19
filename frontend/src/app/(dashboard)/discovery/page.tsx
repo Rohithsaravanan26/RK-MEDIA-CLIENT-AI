@@ -60,7 +60,7 @@ export default function DiscoveryPage() {
       <div>
         <h1 className="text-xl font-semibold text-zinc-100">Lead Discovery</h1>
         <p className="mt-0.5 text-sm text-zinc-400">
-          $0/mo international discovery via OpenStreetMap Overpass, mock fixtures & CSV import — automatically deduplicated against already-reached companies.
+          Live international discovery via YouTube Data API v3, Google Maps (Serper / Places API), and Google Search — automatically deduplicated against already-reached companies.
         </p>
       </div>
 
@@ -82,10 +82,12 @@ export default function DiscoveryPage() {
           </select>
         </div>
         <div>
-          <label className="mb-1 block text-xs text-zinc-400">Source (Live $0/mo)</label>
+          <label className="mb-1 block text-xs text-zinc-400">Source (Live APIs)</label>
           <select value={provider} onChange={(e) => setProvider(e.target.value)} className="rk-input w-full">
             <option value="youtube">YouTube Data API v3 (Live $0)</option>
-            <option value="osm">OpenStreetMap Overpass (Live $0)</option>
+            <option value="serper_maps">Google Maps — Serper (2,500 Free)</option>
+            <option value="serper_search">Google Search — Serper (2,500 Free)</option>
+            <option value="google_places">Google Places API (New)</option>
           </select>
         </div>
         <div className="flex items-end gap-2">

@@ -10,6 +10,11 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit
 from app.config import get_settings
 from app.integrations.base import DiscoveredBusiness
+from app.integrations.google_places import (
+    discover_via_google_places,
+    discover_via_serper_maps,
+    discover_via_serper_search,
+)
 from app.integrations.mocks import mock_discover
 from app.integrations.osm import discover_via_osm
 from app.integrations.youtube import discover_event_companies_via_youtube
@@ -87,10 +92,16 @@ def run_discovery_job(
             found = mock_discover(countries, industries, max_results=max_results)
         elif provider == "youtube":
             found = discover_event_companies_via_youtube(countries, cities, industries, max_results=max_results)
+        elif provider == "google_places":
+            found = discover_via_google_places(countries, cities, industries, max_results=max_results)
+        elif provider == "serper_maps":
+            found = discover_via_serper_maps(countries, cities, industries, max_results=max_results)
+        elif provider == "serper_search":
+            found = discover_via_serper_search(countries, cities, industries, max_results=max_results)
         elif provider == "osm":
             found = discover_via_osm(countries, cities, industries, max_results=max_results)
         else:
-            raise ValueError(f"Unsupported discovery provider '{provider}'. Use 'youtube' or 'osm'.")
+            raise ValueError(f"Unsupported discovery provider '{provider}'.")
 
         created = 0
         deduped = 0
