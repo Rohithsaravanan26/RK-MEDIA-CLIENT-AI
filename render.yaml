@@ -2,9 +2,11 @@ services:
   - type: web
     name: rk-media-engine-api
     runtime: docker
-    rootDir: backend
+    dockerContext: .
+    dockerfilePath: ./backend/Dockerfile
     plan: free
     healthCheckPath: /health
+    autoDeploy: true
     envVars:
       - key: ENVIRONMENT
         value: production
@@ -17,12 +19,32 @@ services:
       - key: SECRET_KEY
         generateValue: true
       - key: TOKEN_ENCRYPTION_KEY
-        sync: false
+        generateValue: true
       - key: SUPPRESSION_SALT
         generateValue: true
       - key: INTERNAL_TICK_SECRET
         generateValue: true
       - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL_FAST
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_MODEL_BALANCED
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_MODEL_PRO
+        value: gemini-3.5-flash
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: YOUTUBE_API_KEY
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: OWNER_EMAIL
+        value: atti25.studio@gmail.com
+      - key: OWNER_PASSWORD
         sync: false
       - key: TELEGRAM_BOT_TOKEN
         sync: false

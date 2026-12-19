@@ -26,7 +26,9 @@ services:
       retries: 10
 
   backend:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://rkmedia:rkmedia_dev_password@postgres:5432/rkmedia_engine
