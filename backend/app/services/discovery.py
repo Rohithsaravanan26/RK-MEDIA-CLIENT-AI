@@ -11,6 +11,11 @@ from app.audit import record_audit
 from app.config import get_settings
 from app.integrations.base import DiscoveredBusiness
 from app.integrations.google_places import (
+    discover_hiring_video_editors,
+    discover_instagram_agencies,
+    discover_live_event_organizers,
+    discover_photography_partners,
+    discover_via_directories,
     discover_via_google_places,
     discover_via_serper_maps,
     discover_via_serper_search,
@@ -98,6 +103,16 @@ def run_discovery_job(
             found = discover_via_serper_maps(countries, cities, industries, max_results=max_results)
         elif provider == "serper_search":
             found = discover_via_serper_search(countries, cities, industries, max_results=max_results)
+        elif provider == "serper_directories":
+            found = discover_via_directories(countries, cities, industries, max_results=max_results)
+        elif provider == "serper_hiring":
+            found = discover_hiring_video_editors(countries, cities, industries, max_results=max_results)
+        elif provider == "serper_photographers":
+            found = discover_photography_partners(countries, cities, industries, max_results=max_results)
+        elif provider == "serper_instagram":
+            found = discover_instagram_agencies(countries, cities, industries, max_results=max_results)
+        elif provider == "serper_events":
+            found = discover_live_event_organizers(countries, cities, industries, max_results=max_results)
         elif provider == "osm":
             found = discover_via_osm(countries, cities, industries, max_results=max_results)
         else:
@@ -140,9 +155,9 @@ def run_discovery_job(
             db.add(comp)
             db.flush()
 
-            # Store YouTube metadata immediately when discovered via YouTube Data API v3
+            # Store YouTube metadata or hiring intent signal immediately when discovered
             meta = biz.raw_metadata or {}
-            if meta.get("youtube_channel_id"):
+            if meta.get("youtube_channel_id") or meta.get("has_active_editor_job"):
                 db.add(
                     CompanyVideoProfile(
                         company_id=comp.id,
@@ -150,6 +165,19 @@ def run_discovery_job(
                         youtube_channel_url=meta.get("youtube_channel_url"),
                         youtube_subscribers=int(meta.get("youtube_subscribers") or 0),
                         total_videos=int(meta.get("total_videos") or 0),
+                        has_active_editor_job=bool(meta.get("has_active_editor_job")),
+                    )
+                )
+            if meta.get("has_active_editor_job"):
+                db.add(
+                    CompanyEvidenceFact(
+                        company_id=comp.id,
+                        fact_type="HIRING",
+                        claim_text=f"{biz.name} appeared in public listings seeking video/reels editing support.",
+                        source_url=biz.website_url or "https://google.com",
+                        source_type="GOOGLE_SEARCH",
+                        verbatim_snippet=str(meta.get("snippet", ""))[:260],
+                        confidence=0.85,
                     )
                 )
             if meta.get("bio_excerpt"):

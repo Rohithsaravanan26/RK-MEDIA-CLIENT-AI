@@ -210,25 +210,33 @@ def run_autopilot(
     if ws.global_paused:
         raise HTTPException(status_code=400, detail="Engine is paused. Click Resume first.")
 
-    # Auto-select the highest-quality live discovery source connected on Render
+    # Auto-select and rotate across ALL high-signal live discovery strategies!
     from app.config import get_settings as _gs
 
     _s = _gs()
+    past_jobs = int(
+        db.execute(select(func.count(DiscoveryJob.id)).where(DiscoveryJob.workspace_id == ws.id)).scalar_one()
+    )
     chosen_provider = body.provider
     if chosen_provider == "auto":
         if _s.serper_api_key:
-            chosen_provider = "serper_maps"
+            serper_rotation = [
+                "serper_maps",
+                "serper_hiring",
+                "serper_photographers",
+                "serper_instagram",
+                "serper_directories",
+                "serper_events",
+                "youtube",
+            ]
+            chosen_provider = serper_rotation[past_jobs % len(serper_rotation)]
         elif _s.google_places_api_key:
             chosen_provider = "google_places"
         else:
             chosen_provider = "youtube"
 
-    # 1. Rotate city & niche automatically on every click so we ALWAYS discover fresh real companies!
-    past_jobs = int(
-        db.execute(select(func.count(DiscoveryJob.id)).where(DiscoveryJob.workspace_id == ws.id)).scalar_one()
-    )
     rot_country, rot_city, rot_industry = pick_rotation_slot(past_jobs)
-    use_rotation = chosen_provider in ("youtube", "serper_maps", "google_places", "serper_search")
+    use_rotation = chosen_provider != "mock"
     countries = [rot_country] if use_rotation else body.countries
     cities = [rot_city] if use_rotation else []
     industries = [rot_industry] if use_rotation else body.industries

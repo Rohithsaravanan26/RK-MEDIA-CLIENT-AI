@@ -82,11 +82,16 @@ export default function DiscoveryPage() {
           </select>
         </div>
         <div>
-          <label className="mb-1 block text-xs text-zinc-400">Source (Live APIs)</label>
+          <label className="mb-1 block text-xs text-zinc-400">Client-Finding Strategy</label>
           <select value={provider} onChange={(e) => setProvider(e.target.value)} className="rk-input w-full">
-            <option value="youtube">YouTube Data API v3 (Live $0)</option>
-            <option value="serper_maps">Google Maps — Serper (2,500 Free)</option>
-            <option value="serper_search">Google Search — Serper (2,500 Free)</option>
+            <option value="serper_maps">Google Maps — Top Rated (SERPER_API_KEY)</option>
+            <option value="serper_hiring">Video Editor Hiring Posts (Fastest Close)</option>
+            <option value="serper_photographers">Photography Studios (White-Label Partners)</option>
+            <option value="serper_instagram">Instagram Event Accounts (Quick Send)</option>
+            <option value="serper_directories">Directories — Clutch / The Knot / Bark</option>
+            <option value="serper_events">Upcoming Festivals, Summits & Expos</option>
+            <option value="serper_search">Google Search — General Agencies</option>
+            <option value="youtube">YouTube Data API v3 (Live $0 Active)</option>
             <option value="google_places">Google Places API (New)</option>
           </select>
         </div>
@@ -100,6 +105,10 @@ export default function DiscoveryPage() {
       </form>
 
       {msg ? <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">{msg}</div> : null}
+
+      <div className="rounded-xl border border-[#232836] bg-[#0e1118] px-4 py-3 text-xs text-zinc-400">
+        <strong className="text-zinc-200">Unlock all 7 Google strategies for $0:</strong> Add <code className="text-emerald-300">SERPER_API_KEY</code> (free 2,500 queries, no credit card at <a href="https://serper.dev" target="_blank" rel="noreferrer" className="text-emerald-400 hover:underline">serper.dev</a>) in Render → Environment. Autopilot will then automatically rotate Google Maps, Hiring Posts, Photography Partners, Instagram, Directories, Expos &amp; YouTube!
+      </div>
 
       <div className="rk-card overflow-hidden">
         <div className="border-b border-[#23262f] px-5 py-3 text-sm font-semibold text-zinc-200">Recent Discovery Jobs</div>
