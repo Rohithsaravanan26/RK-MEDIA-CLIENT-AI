@@ -79,13 +79,15 @@ def generate_personalised_draft(
     direct_portfolio_url = asset.preview_url if asset else f"{workspace.portfolio_base_url.rstrip('/')}/work?category={cat_slug}"
 
     token = tracking_token or uuid.uuid4().hex[:18]
-    tracked_url = f"{s.public_base_url.rstrip('/')}/r/{token}?target={quote(direct_portfolio_url, safe='')}&cid={company.id}"
+    # Always display the clean, trustworthy RK Media Works portfolio URL in outreach messages (never ugly tracking URLs!)
+    clean_portfolio_url = (workspace.portfolio_base_url or "https://rk-media-works.vercel.app/global").rstrip("/")
+    tracked_url = clean_portfolio_url
     price_anchor = CURRENCY_HINTS.get(company.country_code.upper(), "$90 USD/edit")
     quote_url = build_whatsapp_quote_link(workspace.whatsapp_number, company.display_name, cat_label)
-    first_name = (contact.first_name if contact and contact.first_name else "there")
+    first_name = (contact.first_name if contact and contact.first_name and contact.first_name.lower() != "team" else "")
 
     # Try free LLM first (only in SHADOW/LIVE when keys exist)
-    model_used = "deterministic_rk_copywriter"
+    model_used = "rk_official_outreach_voice"
     cited_ids = [f.id for f in facts[:2]] if facts else []
     subject = ""
     body = ""
@@ -94,78 +96,78 @@ def generate_personalised_draft(
         facts_json = [{"fact_id": f.id, "claim": f.claim_text, "source": f.source_url} for f in facts[:4]]
         llm_res, model_used = call_free_llm_json(
             system_prompt=(
-                "You write ultra-concise, grounded B2B outreach for RK Media Works (post-production studio, 63 portfolio cuts, "
-                "prior US client Phemstar Event Productions in DMV, pricing: $75 Basic, $90 Fast & Retention 48h, $375 5-Pack, $690 10-Pack, $1,199/mo partner). "
-                "NEVER invent facts, awards, or relationships not in VERIFIED_FACTS. "
-                "Avoid banned clichés ('I hope this email finds you well', 'synergy', 'game-changer'). "
-                "Return JSON: {\"subject\": \"...\", \"body_text\": \"...\", \"cited_fact_ids\": [\"...\"]}. "
-                "Keep email under 140 words and include a plain-text opt-out line ('Reply \"no thanks\" to opt out.')."
+                "Write outreach strictly matching RK Media Works' exact warm, friendly, human collaboration voice:\n"
+                "---\n"
+                "Hey! Came across your work and really liked what you're creating.\n\n"
+                "I'm reaching out from RK Media Works, a creative video editing and production studio.\n\n"
+                "We work on cinematic event films, aftermovies, engaging reels and brand videos, helping production teams and businesses turn their footage into compelling visual stories.\n\n"
+                "I'd love to explore the possibility of collaborating with your team as an editing partner, especially for ongoing or overflow projects.\n\n"
+                "Here's our portfolio if you'd like to check out our work:\n"
+                "https://rk-media-works.vercel.app/global\n\n"
+                "Would you be open to exploring a collaboration?\n\n"
+                "— RK Media Works\n"
+                "---\n"
+                "STRICT RULES:\n"
+                "1. Keep this exact warm, natural, non-salesy tone and structure. Lightly personalize ONLY the opening line using VERIFIED_FACTS if a real detail exists — NEVER invent facts, awards, or relationships.\n"
+                "2. Do NOT mention prices ($90, $75, packs, rates) on first outreach unless step >= 2.\n"
+                "3. Do NOT mention '63-cut portfolio', 'Phemstar', or long technical specs on first outreach unless naturally relevant.\n"
+                "4. Do NOT use markdown asterisks (**), brackets, or ugly redirect/tracking links. ALWAYS use the exact clean URL: https://rk-media-works.vercel.app/global\n"
+                "5. Keep the subject short & human (e.g., 'Collaboration idea — editing partner' or 'Quick collab note for <Company>').\n"
+                "6. For EMAIL only, end quietly with: Reply \"no thanks\" if you'd prefer not to hear from us.\n"
+                "Return JSON: {\"subject\": \"...\", \"body_text\": \"...\", \"cited_fact_ids\": [\"...\"]}."
             ),
             user_prompt=(
-                f"Channel: {channel} | Step: {step_number} | Recipient first name: {first_name}\n"
+                f"Channel: {channel} | Step: {step_number} | Recipient first name: {first_name or 'none'}\n"
                 f"Company: {company.display_name} ({company.primary_industry}, {company.city or company.country_code})\n"
-                f"Opportunity: {vp.video_opportunity_summary if vp else 'Short-form vertical reel repurposing'}\n"
-                f"Portfolio link to include verbatim: {tracked_url} ({cat_label})\n"
-                f"Pricing anchor: {price_anchor}\n"
+                f"Portfolio URL to include verbatim: {clean_portfolio_url}\n"
                 f"VERIFIED_FACTS: {facts_json}"
             ),
-            tier="pro",
+            tier="fast",
             execution_mode=workspace.execution_mode,
         )
         if llm_res and llm_res.get("body_text"):
             subject = str(llm_res.get("subject", "")).strip()
-            body = str(llm_res.get("body_text", "")).strip()
+            body = str(llm_res.get("body_text", "")).strip().replace("**", "")
             raw_cited = llm_res.get("cited_fact_ids") or []
             if isinstance(raw_cited, list):
                 cited_ids = [str(x) for x in raw_cited]
 
-    # Grounded high-converting deterministic template (used in MOCK mode or LLM fallback)
+    # Exact approved RK Media Works human voice (used in MOCK mode or LLM fallback)
     if not body:
-        fact_line = (
-            primary_fact.claim_text.rstrip(".")
-            if primary_fact
-            else f"your {company.primary_industry.lower()} work in {company.city or company.country_code}"
-        )
-        gap_line = (
-            vp.video_opportunity_summary
-            if vp and vp.video_opportunity_summary
-            else "Turning each event recap into punchy 9:16 retention reels keeps your booking calendar full."
-        )
+        greeting = f"Hey {first_name}!" if first_name else "Hey!"
         if channel in ("INSTAGRAM_ASSISTED", "WHATSAPP_ASSISTED", "LINKEDIN_ASSISTED"):
-            subject = f"{company.display_name} — quick reel editing note"
+            subject = f"Collaboration with {company.display_name}"
             body = (
-                f"Hey {first_name} — saw {company.display_name}'s {company.primary_industry.lower()} work "
-                f"({company.city or company.country_code}). I run post-production at RK Media Works — we edit for US event teams "
-                f"like Phemstar Event Productions (DMV) and keep 63 real cuts live here: {direct_portfolio_url}\n\n"
-                f"Fast & Retention reels run {price_anchor} (48h turnaround, 2 revisions) or $375 for a 5-Pack. "
-                f"Open to seeing how we'd cut your next event recap?"
+                f"{greeting} Came across {company.display_name}'s work and really liked what you're creating.\n\n"
+                f"I'm reaching out from RK Media Works, a creative video editing and production studio.\n\n"
+                f"We work on cinematic event films, aftermovies, engaging reels and brand videos, helping production teams and businesses turn their footage into compelling visual stories.\n\n"
+                f"I'd love to explore collaborating with your team as an editing partner, especially for ongoing or overflow projects.\n\n"
+                f"Here's our portfolio:\n{clean_portfolio_url}\n\n"
+                f"Would you be open to exploring a collaboration?\n\n"
+                f"— RK Media Works"
             )
         elif step_number >= 2:
-            subject = f"Re: short-form reels for {company.display_name}"
+            subject = f"Re: collaboration with {company.display_name}"
             body = (
-                f"Hi {first_name},\n\n"
-                f"Quick follow-up with the closest match from our archive — {cat_label}: {tracked_url}\n\n"
-                f"We handle overflow event post-production (3s hooks, kinetic captions, layered SFX, color grade) "
-                f"at {price_anchor}, or $375 for a Viral 5-Pack / $690 for a 10-Pack — with 48-hour delivery.\n\n"
-                f"Worth testing one reel on your next event drop? (Just reply 'no thanks' to opt out.)\n\n"
-                f"— RK Media Works\n{workspace.physical_postal_address}"
+                f"{greeting} Just circling back in case my earlier note got buried.\n\n"
+                f"If your team ever needs a reliable editing partner for event films, aftermovies, or ongoing reels during busy weeks, I'd love to help.\n\n"
+                f"Our portfolio is here anytime you'd like to take a look:\n{clean_portfolio_url}\n\n"
+                f"Would you be open to a quick chat?\n\n"
+                f"— RK Media Works\n"
+                f"Reply \"no thanks\" if you'd prefer not to hear from us."
             )
         else:
-            subject = f"48h vertical reels for {company.display_name}?"
-            offer_line = (
-                f"Our team can cut a watermarked 15s hook sample from your public footage so you can judge pacing risk-free."
-                if offer_angle == "FREE_HOOK_AUDIT"
-                else f"Standard Fast & Retention edits are {price_anchor} (48h turnaround, 2 revisions), with a $375 5-Pack and $1,199/mo partner desk."
-            )
+            subject = f"Editing partner for {company.display_name}?"
             body = (
-                f"Hi {first_name},\n\n"
-                f"I noticed {fact_line}. {gap_line}\n\n"
-                f"I'm reaching out from RK Media Works — we edit event reels and aftermovies internationally "
-                f"(including Phemstar Event Productions in DMV, USA). Closest samples to your craft — {cat_label}: {tracked_url}\n\n"
-                f"{offer_line}\n\n"
-                f"Would a quick test edit or sample reel comparison be useful before your next busy stretch?\n\n"
-                f"— RK Media Works | {workspace.portfolio_base_url}\n"
-                f"If you'd prefer not to hear from us, simply reply 'unsubscribe' or use the opt-out link."
+                f"{greeting} Came across your work and really liked what you're creating.\n\n"
+                f"I'm reaching out from RK Media Works, a creative video editing and production studio.\n\n"
+                f"We work on cinematic event films, aftermovies, engaging reels and brand videos, helping production teams and businesses turn their footage into compelling visual stories.\n\n"
+                f"I'd love to explore the possibility of collaborating with your team as an editing partner, especially for ongoing or overflow projects.\n\n"
+                f"Here's our portfolio if you'd like to check out our work:\n"
+                f"{clean_portfolio_url}\n\n"
+                f"Would you be open to exploring a collaboration?\n\n"
+                f"— RK Media Works\n\n"
+                f"Reply \"no thanks\" if you'd prefer not to hear from us."
             )
         if primary_fact:
             cited_ids = [primary_fact.id]

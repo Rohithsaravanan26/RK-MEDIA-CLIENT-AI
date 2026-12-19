@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Check, CheckCheck, Copy, ExternalLink, Send, SkipForward } from "lucide-react";
+import { ArrowRight, Check, CheckCheck, Copy, ExternalLink, RefreshCw, Send, SkipForward } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useRealtime } from "@/lib/realtime";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -72,6 +72,16 @@ export default function QuickSendPage() {
     } catch (e: any) {
       pushToast(e.message, "warn");
       load();
+    }
+  };
+
+  const regenerateOne = async (id: string) => {
+    try {
+      await apiFetch(`/drafts/${id}/regenerate`, { method: "POST" });
+      pushToast("Rewritten in your RK Media Works collaboration voice!", "ok");
+      load();
+    } catch (e: any) {
+      pushToast(e.message, "warn");
     }
   };
 
@@ -200,9 +210,14 @@ export default function QuickSendPage() {
                     </div>
                     <div className="mt-0.5 text-xs text-zinc-400">{d.subject}</div>
                   </div>
-                  <button onClick={() => approveOne(d.id)} className="rk-btn-primary inline-flex items-center gap-1.5">
-                    <Send className="h-3.5 w-3.5" /> Approve & Send
-                  </button>
+                  <div className="flex gap-2">
+                    <button onClick={() => regenerateOne(d.id)} className="rk-btn-secondary inline-flex items-center gap-1.5 text-xs">
+                      <RefreshCw className="h-3.5 w-3.5" /> Rewrite
+                    </button>
+                    <button onClick={() => approveOne(d.id)} className="rk-btn-primary inline-flex items-center gap-1.5">
+                      <Send className="h-3.5 w-3.5" /> Approve & Send
+                    </button>
+                  </div>
                 </div>
                 <pre className="mt-3 whitespace-pre-wrap rounded-xl bg-[#0b0d12] p-3.5 font-sans text-xs leading-relaxed text-zinc-300">{d.body_text}</pre>
               </div>

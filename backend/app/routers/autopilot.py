@@ -277,9 +277,12 @@ def run_autopilot(
             ).scalars().first()
             if not ex_ig:
                 ig_text = (
-                    f"Hey — loved {comp.display_name}'s {comp.primary_industry.lower()} work! "
-                    f"We edit punchy 9:16 event reels for US teams like Phemstar Event Productions ($90/reel, 48h). "
-                    f"Portfolio: https://rk-media-works.vercel.app/global/work?category=event-edits"
+                    f"Hey! Came across your work and really liked what you're creating.\n\n"
+                    f"I'm reaching out from RK Media Works, a creative video editing and production studio. "
+                    f"We work on cinematic event films, aftermovies, engaging reels and brand videos, helping production teams turn their footage into compelling visual stories.\n\n"
+                    f"I'd love to explore collaborating with your team as an editing partner for ongoing or overflow projects.\n\n"
+                    f"Portfolio: https://rk-media-works.vercel.app/global\n\n"
+                    f"Would you be open to exploring a collaboration?\n\n— RK Media Works"
                 )
                 db.add(
                     AssistedActionQueue(
@@ -300,7 +303,14 @@ def run_autopilot(
             ).scalars().first()
             if not ex_wa:
                 digits = "".join(ch for ch in comp.phone_e164 if ch.isdigit())
-                wa_text = f"Hi {comp.display_name}! Quick note from RK Media Works — we cut fast short-form event reels ($90/edit, 48h turnaround). Work: https://rk-media-works.vercel.app/global"
+                wa_text = (
+                    f"Hey! Came across your work and really liked what you're creating.\n\n"
+                    f"I'm reaching out from RK Media Works, a creative video editing and production studio. "
+                    f"We work on cinematic event films, aftermovies, engaging reels and brand videos, helping production teams turn their footage into compelling visual stories.\n\n"
+                    f"I'd love to explore collaborating with your team as an editing partner, especially for ongoing or overflow projects.\n\n"
+                    f"Here's our portfolio:\nhttps://rk-media-works.vercel.app/global\n\n"
+                    f"Would you be open to exploring a collaboration?\n\n— RK Media Works"
+                )
                 db.add(
                     AssistedActionQueue(
                         workspace_id=ws.id,

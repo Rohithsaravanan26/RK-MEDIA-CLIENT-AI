@@ -161,6 +161,28 @@ def reject_draft(draft_id: str, user: User = Depends(require_roles("OWNER", "ADM
     return {"id": d.id, "validation_status": d.validation_status}
 
 
+@router.post("/drafts/{draft_id}/regenerate")
+def regenerate_draft(draft_id: str, user: User = Depends(require_roles("OWNER", "ADMIN", "OPERATOR")), db: Session = Depends(get_db)):
+    """Rewrites an existing draft cleanly in RK Media Works' approved warm collaboration voice."""
+    old = db.get(MessageDraft, draft_id)
+    if not old or old.workspace_id != user.workspace_id:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    ws = db.get(Workspace, user.workspace_id)
+    comp = db.get(Company, old.company_id)
+    contact = db.get(Contact, old.contact_id) if old.contact_id else None
+    fresh = generate_personalised_draft(db, ws, comp, contact, channel=old.channel, step_number=old.step_number, enrollment_id=old.enrollment_id)
+    old.subject = fresh.subject
+    old.body_text = fresh.body_text
+    old.tracked_portfolio_url = fresh.tracked_portfolio_url
+    old.validation_status = fresh.validation_status
+    old.validation_issues_json = fresh.validation_issues_json
+    old.model_used = fresh.model_used
+    db.delete(fresh)
+    db.commit()
+    publish_event(user.workspace_id, "data.changed", {"scope": "messages", "draft_id": old.id})
+    return {"id": old.id, "subject": old.subject, "body_text": old.body_text, "validation_status": old.validation_status}
+
+
 @router.get("/assisted-queue")
 def list_assisted_queue(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = db.execute(
