@@ -35,11 +35,45 @@ COUNTRY_TZ = {
 }
 
 
+ROTATION_SLOTS: list[tuple[str, str, str]] = [
+    ("US", "Austin", "Event Production"),
+    ("US", "Miami", "Wedding Production"),
+    ("US", "Chicago", "Corporate Event Agency"),
+    ("US", "Los Angeles", "Experiential Marketing"),
+    ("US", "New York", "AV & Live Events"),
+    ("US", "Washington DC", "Event Design Studio"),
+    ("UK", "London", "Event Production"),
+    ("UK", "Manchester", "Wedding Production"),
+    ("CA", "Toronto", "Event Production"),
+    ("CA", "Vancouver", "Event Videography"),
+    ("AU", "Sydney", "Event Production"),
+    ("AU", "Melbourne", "Wedding Production"),
+    ("AE", "Dubai", "Event Production"),
+    ("AE", "Dubai", "Wedding Production"),
+    ("AE", "Abu Dhabi", "Corporate Event Agency"),
+    ("US", "Dallas", "Event Videography"),
+    ("US", "Atlanta", "Event Production"),
+    ("US", "Las Vegas", "AV & Live Events"),
+    ("UK", "Birmingham", "Corporate Event Agency"),
+    ("DE", "Berlin", "Event Design Studio"),
+    ("NL", "Amsterdam", "Event Production"),
+    ("FR", "Paris", "Wedding Production"),
+    ("US", "San Diego", "Wedding Production"),
+    ("US", "Boston", "Corporate Event Agency"),
+]
+
+
+def pick_rotation_slot(seed_index: int) -> tuple[str, str, str]:
+    """Rotates cleanly across target cities & verticals so every Autopilot click discovers fresh real companies."""
+    return ROTATION_SLOTS[seed_index % len(ROTATION_SLOTS)]
+
+
 def discover_event_companies_via_youtube(
     countries: list[str],
     cities: list[str],
     industries: list[str],
     max_results: int = 10,
+    query_override: str | None = None,
 ) -> list[DiscoveredBusiness]:
     """Discovers REAL video-producing event companies via official YouTube Data API v3 ($0 free quota, no billing card)."""
     api_key = get_settings().youtube_api_key
@@ -51,7 +85,7 @@ def discover_event_companies_via_youtube(
         country_code = "UK"
     ind = industries[0] if industries else "Event Production"
     loc = cities[0] if cities else COUNTRY_NAMES.get(country_code, country_code)
-    query = f"{ind} company {loc}"
+    query = query_override or f"{ind} {loc}"
 
     results: list[DiscoveredBusiness] = []
     with httpx.Client(timeout=15.0) as client:

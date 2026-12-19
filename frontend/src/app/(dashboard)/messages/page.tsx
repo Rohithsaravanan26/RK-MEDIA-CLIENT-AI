@@ -121,7 +121,7 @@ export default function QuickSendPage() {
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-                    Next up · {activeCard.channel.includes("WHATSAPP") ? "WhatsApp" : "Instagram DM"}
+                    Next up · {activeCard.channel.includes("WHATSAPP") ? "WhatsApp" : activeCard.channel === "CONTACT_ENRICH" ? "YouTube Channel Contact" : "Instagram DM"}
                   </div>
                   <h2 className="mt-1 text-xl font-semibold text-white">{activeCard.company_name}</h2>
                 </div>
@@ -144,7 +144,7 @@ export default function QuickSendPage() {
                     className="rk-btn-primary inline-flex flex-1 items-center justify-center gap-2 py-3 text-sm"
                   >
                     <ExternalLink className="h-4 w-4" />
-                    1. Copy & Open {activeCard.channel.includes("WHATSAPP") ? "WhatsApp" : "Instagram"}
+                    1. Copy & Open {activeCard.channel.includes("WHATSAPP") ? "WhatsApp" : activeCard.channel === "CONTACT_ENRICH" ? "YouTube About" : "Instagram"}
                   </a>
                 ) : null}
                 <button

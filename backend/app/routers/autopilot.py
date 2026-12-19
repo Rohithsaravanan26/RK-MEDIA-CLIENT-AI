@@ -18,6 +18,7 @@ from app.models import (
     AssistedActionQueue,
     Company,
     Contact,
+    DiscoveryJob,
     MessageDraft,
     PipelineDeal,
     PortfolioAsset,
@@ -25,6 +26,7 @@ from app.models import (
     User,
     Workspace,
 )
+from app.integrations.youtube import pick_rotation_slot
 from app.security import get_current_user, require_roles
 from app.services.compliance import evaluate_outreach_compliance
 from app.services.discovery import run_discovery_job
@@ -208,25 +210,56 @@ def run_autopilot(
     if ws.global_paused:
         raise HTTPException(status_code=400, detail="Engine is paused. Click Resume first.")
 
-    # 1. Discover REAL new event companies via OpenStreetMap Overpass (never silent fake data!)
-    publish_event(ws.id, "autopilot.step", {"step": 1, "total": 4, "message": "Scanning real international event & wedding agencies..."})
+    # 1. Rotate city & niche automatically on every click so we ALWAYS discover fresh real companies!
+    past_jobs = int(
+        db.execute(select(func.count(DiscoveryJob.id)).where(DiscoveryJob.workspace_id == ws.id)).scalar_one()
+    )
+    rot_country, rot_city, rot_industry = pick_rotation_slot(past_jobs)
+    countries = [rot_country] if body.provider == "youtube" else body.countries
+    cities = [rot_city] if body.provider == "youtube" else []
+    industries = [rot_industry] if body.provider == "youtube" else body.industries
+
+    publish_event(
+        ws.id,
+        "autopilot.step",
+        {"step": 1, "total": 4, "message": f"Scanning real {rot_industry} teams in {rot_city} ({rot_country})..."},
+    )
     job = run_discovery_job(
         db,
         ws,
-        countries=body.countries,
-        cities=[],
-        industries=body.industries,
+        countries=countries,
+        cities=cities,
+        industries=industries,
         provider=body.provider,
         max_results=body.max_leads,
         actor_id=user.id,
     )
+
+    # Safety retry: if that slot was already all duplicates in live YouTube mode, immediately try the next city!
+    if job.items_created == 0 and body.provider == "youtube" and ws.execution_mode != "MOCK":
+        rot_country, rot_city, rot_industry = pick_rotation_slot(past_jobs + 1)
+        publish_event(
+            ws.id,
+            "autopilot.step",
+            {"step": 1, "total": 4, "message": f"Slot already checked — scanning {rot_industry} in {rot_city} ({rot_country})..."},
+        )
+        job = run_discovery_job(
+            db,
+            ws,
+            countries=[rot_country],
+            cities=[rot_city],
+            industries=[rot_industry],
+            provider="youtube",
+            max_results=body.max_leads,
+            actor_id=user.id,
+        )
     publish_event(
         ws.id,
         "autopilot.step",
         {"step": 2, "total": 4, "message": f"Found {job.items_created} new · skipped {job.items_deduped} duplicates & current clients."},
     )
 
-    # 2. Pick up to max_leads NEVER_CONTACTED companies needing research or drafts
+    # Also auto-extract real public emails/Instagram from discovered websites during research!
     candidates = db.execute(
         select(Company)
         .where(Company.workspace_id == ws.id, Company.outreach_status == "NEVER_CONTACTED")
@@ -238,6 +271,8 @@ def run_autopilot(
     drafts_created = 0
     social_created = 0
     skipped_reached = job.items_already_reached
+    from app.services.contacts import classify_email_syntax_and_mx, extract_public_contacts_from_html, fetch_public_website_safely
+    from app.security import salted_hash
 
     for comp in candidates:
         blocked, _ = is_company_blocked_from_outreach(comp)
@@ -246,8 +281,32 @@ def run_autopilot(
             continue
 
         if comp.status == "NEW":
-            publish_event(ws.id, "autopilot.step", {"step": 3, "total": 4, "message": f"AI researching {comp.display_name} & checking video gaps..."})
+            publish_event(ws.id, "autopilot.step", {"step": 3, "total": 4, "message": f"AI researching {comp.display_name} & finding contacts..."})
             run_company_research(db, ws, comp)
+            # Best-effort safe public website contact enrichment (robots.txt + SSRF guarded)
+            if ws.execution_mode != "MOCK" and comp.website_url:
+                try:
+                    _u, html_txt = fetch_public_website_safely(comp.website_url)
+                    ext = extract_public_contacts_from_html(html_txt)
+                    for em in ext.get("emails") or []:
+                        exists_c = db.execute(select(Contact).where(Contact.company_id == comp.id, Contact.email_normalized == em)).scalar_one_or_none()
+                        if not exists_c:
+                            db.add(
+                                Contact(
+                                    company_id=comp.id,
+                                    full_name="Team",
+                                    first_name="Team",
+                                    role_title="Studio / Bookings",
+                                    decision_maker_tier="PRODUCER",
+                                    email_normalized=em,
+                                    email_hash=salted_hash(em),
+                                    email_verification_status=classify_email_syntax_and_mx(em, check_dns=True),
+                                    email_source="CONSPICUOUSLY_PUBLISHED",
+                                )
+                            )
+                            break
+                except Exception:
+                    pass
             qualify_company(db, comp)
             researched += 1
 
@@ -323,6 +382,32 @@ def run_autopilot(
                     )
                 )
                 social_created += 1
+
+        # If a YouTube event company had no public email/IG/WA yet, still add a 1-click channel check card
+        if not (contact and contact.email_normalized) and not comp.instagram_handle and not comp.phone_e164:
+            vp = comp.video_profile
+            if vp and vp.youtube_channel_url:
+                ex_yt = db.execute(
+                    select(AssistedActionQueue).where(AssistedActionQueue.company_id == comp.id, AssistedActionQueue.channel == "CONTACT_ENRICH")
+                ).scalars().first()
+                if not ex_yt:
+                    yt_msg = (
+                        f"Hey! Came across {comp.display_name} and really liked what you're creating.\n\n"
+                        f"I'm reaching out from RK Media Works — we work on cinematic event films, aftermovies, engaging reels and brand videos "
+                        f"for production teams.\n\nHere's our portfolio:\nhttps://rk-media-works.vercel.app/global\n\n"
+                        f"Would you be open to exploring a collaboration?\n\n— RK Media Works"
+                    )
+                    db.add(
+                        AssistedActionQueue(
+                            workspace_id=ws.id,
+                            company_id=comp.id,
+                            channel="CONTACT_ENRICH",
+                            draft_text=yt_msg,
+                            action_url=f"{vp.youtube_channel_url.rstrip('/')}/about",
+                            priority_score=comp.latest_score or 50,
+                        )
+                    )
+                    social_created += 1
 
     plain_summary = (
         f"Found {job.items_created} new · Skipped {job.items_deduped} duplicates · "
