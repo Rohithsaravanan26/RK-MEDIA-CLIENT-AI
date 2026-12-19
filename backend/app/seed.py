@@ -29,6 +29,19 @@ def seed_initial_data(db: Session) -> Workspace:
     s = get_settings()
     ws = db.execute(select(Workspace)).scalars().first()
     if ws:
+        # Defensive bootstrap: if users table was dropped/reset, recreate owner from env cleanly
+        existing_owner = db.execute(select(User).where(User.workspace_id == ws.id)).scalars().first()
+        if not existing_owner:
+            db.add(
+                User(
+                    workspace_id=ws.id,
+                    email=s.owner_email.lower(),
+                    full_name=s.owner_name,
+                    password_hash=hash_password(s.owner_password),
+                    role="OWNER",
+                )
+            )
+            db.commit()
         return ws
 
     ws = Workspace(

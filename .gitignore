@@ -2,6 +2,7 @@
 .env
 .env.local
 .env*.local
+render-missing.env
 *.db
 *.db-*
 *.sqlite*
