@@ -1,0 +1,133 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-base: #0a0b0e;
+  --bg-surface: #12141a;
+  --bg-elevated: #181b23;
+  --border-subtle: #23262f;
+  --border-strong: #323746;
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --accent-emerald: #10b981;
+  --accent-amber: #f59e0b;
+  --accent-rose: #f43f5e;
+  --accent-violet: #8b5cf6;
+  --accent-sky: #0ea5e9;
+  scrollbar-color: #323746 #0a0b0e;
+}
+
+* {
+  border-color: var(--border-subtle);
+}
+
+html,
+body {
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.rk-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+
+.rk-input {
+  background-color: #0e1015;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-primary);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.rk-input:focus {
+  border-color: var(--accent-emerald);
+}
+
+.rk-btn-primary {
+  background-color: #f4f4f5;
+  color: #0a0b0e;
+  border-radius: 8px;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  transition: opacity 0.15s ease;
+  cursor: pointer;
+}
+.rk-btn-primary:hover {
+  opacity: 0.9;
+}
+.rk-btn-primary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.rk-btn-secondary {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 8px;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.rk-btn-secondary:hover {
+  border-color: var(--border-strong);
+  background-color: #1f232d;
+}
+
+.rk-table-wrap {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+.rk-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.8125rem;
+}
+.rk-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background-color: #101218;
+}
+.rk-table th {
+  text-align: left;
+  padding: 0.65rem 0.9rem;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.rk-table td {
+  padding: 0.75rem 0.9rem;
+  border-bottom: 1px solid #1b1e27;
+  color: var(--text-secondary);
+  vertical-align: middle;
+}
+.rk-table tbody tr:hover td {
+  background-color: rgba(255, 255, 255, 0.02);
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+}

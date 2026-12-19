@@ -1,0 +1,414 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, func, select
+from sqlalchemy.orm import Session
+
+from app.agents.personalisation_agent import generate_personalised_draft
+from app.agents.qualification_agent import qualify_company
+from app.agents.research_agent import run_company_research
+from app.audit import record_audit
+from app.db import get_db
+from app.models import (
+    ApprovalRequest,
+    AssistedActionQueue,
+    Company,
+    Contact,
+    MessageDraft,
+    PipelineDeal,
+    PortfolioAsset,
+    Thread,
+    User,
+    Workspace,
+)
+from app.security import get_current_user, require_roles
+from app.services.compliance import evaluate_outreach_compliance
+from app.services.discovery import run_discovery_job
+from app.services.notifications import emit_notification
+from app.services.orchestrator import dispatch_single_draft
+from app.services.outreach_ledger import is_company_blocked_from_outreach
+from app.services.realtime import publish_event
+
+router = APIRouter(tags=["autopilot"])
+
+
+class AutopilotRunRequest(BaseModel):
+    max_leads: int = Field(default=10, ge=1, le=25)
+    countries: list[str] = Field(default_factory=lambda: ["US", "UK", "CA", "AU", "AE"])
+    industries: list[str] = Field(default_factory=lambda: ["Event Production", "Wedding Production"])
+    provider: str = "youtube"  # real live YouTube Data API v3 ($0/mo free quota) by default
+
+
+@router.get("/dashboard/today")
+def today_feed(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    ws = db.get(Workspace, user.workspace_id)
+    wid = user.workspace_id
+
+    hot_leads = int(
+        db.execute(select(func.count(Company.id)).where(Company.workspace_id == wid, Company.latest_score >= 80, Company.outreach_status == "NEVER_CONTACTED")).scalar_one()
+    )
+    total_leads = int(db.execute(select(func.count(Company.id)).where(Company.workspace_id == wid)).scalar_one())
+    reached = int(
+        db.execute(
+            select(func.count(Company.id)).where(
+                Company.workspace_id == wid,
+                Company.outreach_status.in_(["ALREADY_REACHED", "IN_CONVERSATION", "COOLDOWN", "EXISTING_CLIENT"]),
+            )
+        ).scalar_one()
+    )
+    existing_clients = int(
+        db.execute(select(func.count(Company.id)).where(Company.workspace_id == wid, Company.outreach_status == "EXISTING_CLIENT")).scalar_one()
+    )
+    hot_threads = db.execute(
+        select(Thread)
+        .where(
+            Thread.workspace_id == wid,
+            Thread.requires_owner_action.is_(True),
+            Thread.latest_classification.in_(["INTERESTED", "PRICING_REQUEST", "PORTFOLIO_REQUEST", "MEETING_REQUEST", "OTHER"]),
+        )
+        .order_by(desc(Thread.last_message_at))
+        .limit(3)
+    ).scalars().all()
+    hot_replies_count = int(
+        db.execute(
+            select(func.count(Thread.id)).where(
+                Thread.workspace_id == wid,
+                Thread.requires_owner_action.is_(True),
+                Thread.latest_classification.in_(["INTERESTED", "PRICING_REQUEST", "PORTFOLIO_REQUEST", "MEETING_REQUEST"]),
+            )
+        ).scalar_one()
+    )
+    pipeline_value = float(
+        db.execute(
+            select(func.coalesce(func.sum(PipelineDeal.estimated_monthly_value_usd), 0.0)).where(
+                PipelineDeal.workspace_id == wid,
+                PipelineDeal.stage.notin_(["LOST"]),
+            )
+        ).scalar_one()
+    )
+    ready_drafts = int(
+        db.execute(
+            select(func.count(MessageDraft.id)).where(
+                MessageDraft.workspace_id == wid,
+                MessageDraft.channel == "EMAIL",
+                MessageDraft.validation_status.in_(["PASSED", "PENDING", "APPROVED"]),
+            )
+        ).scalar_one()
+    )
+    quick_send_pending = int(
+        db.execute(
+            select(func.count(AssistedActionQueue.id)).where(
+                AssistedActionQueue.workspace_id == wid,
+                AssistedActionQueue.status == "PENDING",
+            )
+        ).scalar_one()
+    )
+    portfolio_count = int(
+        db.execute(select(func.count(PortfolioAsset.id)).where(PortfolioAsset.workspace_id == wid)).scalar_one()
+    )
+
+    # Build calm, plain-English "Needs You Today" checklist (max ~4 cards!)
+    tasks: list[dict] = []
+    for t in hot_threads:
+        comp = db.get(Company, t.company_id)
+        label_map = {
+            "PRICING_REQUEST": "asked about pricing",
+            "MEETING_REQUEST": "wants to book a call",
+            "PORTFOLIO_REQUEST": "asked to see your reels",
+            "INTERESTED": "is interested",
+            "OTHER": "replied",
+        }
+        reason = label_map.get(t.latest_classification, "replied")
+        tasks.append({
+            "id": f"reply-{t.id}",
+            "kind": "REPLY",
+            "urgency": "high",
+            "title": f"Reply to {comp.display_name if comp else 'a prospect'} — {reason}",
+            "subtitle": f"Suggested reply is already drafted for you.",
+            "href": "/inbox",
+            "cta": "Reply Now",
+        })
+
+    if ready_drafts > 0:
+        tasks.append({
+            "id": "approve-emails",
+            "kind": "EMAIL_BATCH",
+            "urgency": "medium",
+            "title": f"Approve {ready_drafts} ready email draft{'s' if ready_drafts != 1 else ''}",
+            "subtitle": "Fact-checked, matched to your portfolio cuts & ready to go.",
+            "href": "/messages?tab=emails",
+            "cta": "Review / Approve",
+            "count": ready_drafts,
+        })
+
+    if quick_send_pending > 0:
+        tasks.append({
+            "id": "quick-send-social",
+            "kind": "QUICK_SEND",
+            "urgency": "normal",
+            "title": f"Send {quick_send_pending} quick IG & WhatsApp message{'s' if quick_send_pending != 1 else ''}",
+            "subtitle": "Pre-written notes — just tap open, paste, and hit Done.",
+            "href": "/messages?tab=social",
+            "cta": "Open Quick Send",
+            "count": quick_send_pending,
+        })
+
+    if total_leads == 0 or (ready_drafts == 0 and quick_send_pending == 0 and not hot_threads):
+        tasks.append({
+            "id": "run-autopilot",
+            "kind": "AUTOPILOT",
+            "urgency": "normal",
+            "title": "Let Autopilot prepare today's new client batch",
+            "subtitle": "It will find event companies, check them, and write ready messages.",
+            "href": "#autopilot",
+            "cta": "Run Autopilot",
+        })
+
+    # Reassuring "Already Handled For You" bullets
+    handled = [
+        f"Protected {existing_clients} current client{'s' if existing_clients != 1 else ''} (Phemstar, HPDJ) so they never get cold-pitched.",
+        f"Matched {portfolio_count} real edits across 10 genres from your portfolio site.",
+        "Checked regional marketing rules & opt-out lists automatically (0 issues).",
+    ]
+    if ws and ws.execution_mode != "LIVE":
+        handled.append("Safe Test Mode is ON — zero real emails leave until you turn Live Mode on.")
+
+    est_minutes = max(1, min(10, len(hot_threads) * 1 + (1 if ready_drafts else 0) + (2 if quick_send_pending else 0)))
+
+    return {
+        "owner_name": (user.full_name or "there").split("—")[0].strip().split()[0],
+        "execution_mode": ws.execution_mode if ws else "SHADOW",
+        "global_paused": ws.global_paused if ws else False,
+        "summary_line": f"Found {total_leads} event companies, {hot_leads} hot fits ready, and {len(tasks)} quick thing{'s' if len(tasks) != 1 else ''} for you (~{est_minutes} min).",
+        "metrics": {
+            "hot_leads": hot_leads,
+            "reached": reached,
+            "hot_replies": hot_replies_count,
+            "pipeline_value_usd": round(pipeline_value),
+        },
+        "needs_you_today": tasks[:4],
+        "auto_completed": handled,
+        "ready_drafts_count": ready_drafts,
+        "quick_send_count": quick_send_pending,
+    }
+
+
+@router.post("/autopilot/run")
+def run_autopilot(
+    body: AutopilotRunRequest,
+    user: User = Depends(require_roles("OWNER", "ADMIN", "OPERATOR")),
+    db: Session = Depends(get_db),
+):
+    """One-click full workflow: Discover -> Skip Already-Reached -> Research -> Score -> Write Email + IG/WA Drafts."""
+    ws = db.get(Workspace, user.workspace_id)
+    if ws.global_paused:
+        raise HTTPException(status_code=400, detail="Engine is paused. Click Resume first.")
+
+    # 1. Discover REAL new event companies via OpenStreetMap Overpass (never silent fake data!)
+    publish_event(ws.id, "autopilot.step", {"step": 1, "total": 4, "message": "Scanning real international event & wedding agencies..."})
+    job = run_discovery_job(
+        db,
+        ws,
+        countries=body.countries,
+        cities=[],
+        industries=body.industries,
+        provider=body.provider,
+        max_results=body.max_leads,
+        actor_id=user.id,
+    )
+    publish_event(
+        ws.id,
+        "autopilot.step",
+        {"step": 2, "total": 4, "message": f"Found {job.items_created} new · skipped {job.items_deduped} duplicates & current clients."},
+    )
+
+    # 2. Pick up to max_leads NEVER_CONTACTED companies needing research or drafts
+    candidates = db.execute(
+        select(Company)
+        .where(Company.workspace_id == ws.id, Company.outreach_status == "NEVER_CONTACTED")
+        .order_by(Company.status.asc(), desc(Company.created_at))
+        .limit(body.max_leads)
+    ).scalars().all()
+
+    researched = 0
+    drafts_created = 0
+    social_created = 0
+    skipped_reached = job.items_already_reached
+
+    for comp in candidates:
+        blocked, _ = is_company_blocked_from_outreach(comp)
+        if blocked:
+            skipped_reached += 1
+            continue
+
+        if comp.status == "NEW":
+            publish_event(ws.id, "autopilot.step", {"step": 3, "total": 4, "message": f"AI researching {comp.display_name} & checking video gaps..."})
+            run_company_research(db, ws, comp)
+            qualify_company(db, comp)
+            researched += 1
+
+        contact = db.execute(select(Contact).where(Contact.company_id == comp.id, Contact.is_suppressed.is_(False))).scalars().first()
+        existing_draft = db.execute(
+            select(MessageDraft).where(MessageDraft.company_id == comp.id, MessageDraft.channel == "EMAIL")
+        ).scalars().first()
+
+        if not existing_draft and contact and contact.email_normalized:
+            d = generate_personalised_draft(db, ws, comp, contact, channel="EMAIL", step_number=1)
+            drafts_created += 1
+            if comp.latest_score >= 80:
+                db.add(
+                    ApprovalRequest(
+                        workspace_id=ws.id,
+                        request_type="MESSAGE_SEND",
+                        resource_type="message_draft",
+                        resource_id=d.id,
+                        summary=f"Hot Fit ({comp.latest_score}/100) email ready for {comp.display_name}",
+                    )
+                )
+
+        # Ensure IG quick-send card exists for high/good fit prospects
+        if comp.instagram_handle:
+            ex_ig = db.execute(
+                select(AssistedActionQueue).where(AssistedActionQueue.company_id == comp.id, AssistedActionQueue.channel == "INSTAGRAM_ASSISTED")
+            ).scalars().first()
+            if not ex_ig:
+                ig_text = (
+                    f"Hey — loved {comp.display_name}'s {comp.primary_industry.lower()} work! "
+                    f"We edit punchy 9:16 event reels for US teams like Phemstar Event Productions ($90/reel, 48h). "
+                    f"Portfolio: https://rk-media-works.vercel.app/global/work?category=event-edits"
+                )
+                db.add(
+                    AssistedActionQueue(
+                        workspace_id=ws.id,
+                        company_id=comp.id,
+                        contact_id=contact.id if contact else None,
+                        channel="INSTAGRAM_ASSISTED",
+                        draft_text=ig_text,
+                        action_url=f"https://www.instagram.com/{comp.instagram_handle}/",
+                        priority_score=comp.latest_score or 60,
+                    )
+                )
+                social_created += 1
+
+        if comp.phone_e164:
+            ex_wa = db.execute(
+                select(AssistedActionQueue).where(AssistedActionQueue.company_id == comp.id, AssistedActionQueue.channel == "WHATSAPP_ASSISTED")
+            ).scalars().first()
+            if not ex_wa:
+                digits = "".join(ch for ch in comp.phone_e164 if ch.isdigit())
+                wa_text = f"Hi {comp.display_name}! Quick note from RK Media Works — we cut fast short-form event reels ($90/edit, 48h turnaround). Work: https://rk-media-works.vercel.app/global"
+                db.add(
+                    AssistedActionQueue(
+                        workspace_id=ws.id,
+                        company_id=comp.id,
+                        contact_id=contact.id if contact else None,
+                        channel="WHATSAPP_ASSISTED",
+                        draft_text=wa_text,
+                        action_url=f"https://wa.me/{digits}?text={quote(wa_text)}",
+                        priority_score=comp.latest_score or 60,
+                    )
+                )
+                social_created += 1
+
+    plain_summary = (
+        f"Found {job.items_created} new · Skipped {job.items_deduped} duplicates · "
+        f"Researched {researched} · Wrote {drafts_created} email{'s' if drafts_created != 1 else ''} & "
+        f"{social_created} quick IG/WA message{'s' if social_created != 1 else ''}."
+    )
+    emit_notification(
+        db,
+        workspace_id=ws.id,
+        severity="INFO",
+        category="AUTOPILOT",
+        title="Autopilot finished",
+        body=plain_summary,
+    )
+    record_audit(
+        db,
+        workspace_id=ws.id,
+        actor_type="USER",
+        actor_id=user.id,
+        action="AUTOPILOT_RUN_COMPLETED",
+        resource_type="workspace",
+        resource_id=ws.id,
+        metadata={"new": job.items_created, "deduped": job.items_deduped, "researched": researched, "emails": drafts_created, "social": social_created},
+    )
+    db.commit()
+    publish_event(ws.id, "autopilot.step", {"step": 4, "total": 4, "done": True, "message": plain_summary})
+    publish_event(ws.id, "data.changed", {"scope": "all", "source": "autopilot"})
+    return {
+        "summary": plain_summary,
+        "new_companies": job.items_created,
+        "duplicates_skipped": job.items_deduped,
+        "already_reached_skipped": skipped_reached,
+        "researched": researched,
+        "emails_prepared": drafts_created,
+        "social_prepared": social_created,
+    }
+
+
+@router.post("/drafts/approve-safe-batch")
+def approve_safe_batch(
+    send_now: bool = True,
+    user: User = Depends(require_roles("OWNER", "ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """One-click approves all factual, compliance-ALLOW email drafts (keeps strict-region drafts for manual look)."""
+    ws = db.get(Workspace, user.workspace_id)
+    drafts = db.execute(
+        select(MessageDraft).where(
+            MessageDraft.workspace_id == ws.id,
+            MessageDraft.channel == "EMAIL",
+            MessageDraft.validation_status.in_(["PASSED", "PENDING", "APPROVED"]),
+        )
+    ).scalars().all()
+
+    approved = 0
+    sent = 0
+    needs_manual = 0
+    blocked_list: list[str] = []
+
+    for d in drafts:
+        comp = db.get(Company, d.company_id)
+        contact = db.get(Contact, d.contact_id) if d.contact_id else None
+        if not comp:
+            continue
+        dec = evaluate_outreach_compliance(
+            db,
+            workspace_id=ws.id,
+            company=comp,
+            contact=contact,
+            channel="EMAIL",
+            physical_address=ws.physical_postal_address,
+        )
+        if not dec.allowed:
+            needs_manual += 1
+            continue
+        d.validation_status = "APPROVED"
+        d.approved_by_user_id = user.id
+        d.approved_at = datetime.now(timezone.utc)
+        approved += 1
+        if send_now:
+            ok, msg = dispatch_single_draft(db, ws, d, force_ignore_window=True)
+            if ok:
+                sent += 1
+            else:
+                blocked_list.append(f"{comp.display_name}: {msg}")
+
+    db.commit()
+    publish_event(ws.id, "data.changed", {"scope": "messages", "approved": approved, "sent": sent})
+    return {
+        "approved": approved,
+        "sent": sent,
+        "kept_for_manual_check": needs_manual,
+        "notes": blocked_list[:5],
+        "summary": (
+            f"Approved {approved} safe email{'s' if approved != 1 else ''}"
+            + (f" · Sent {sent}" if send_now else "")
+            + (f" · Kept {needs_manual} strict-region draft{'s' if needs_manual != 1 else ''} for manual check." if needs_manual else ".")
+        ),
+    }

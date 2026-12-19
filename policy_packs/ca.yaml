@@ -1,0 +1,17 @@
+country_code: CA
+version: "2026.1"
+regime: CASL
+default_action: OWNER_REVIEW_REQUIRED
+require_lia: false
+require_physical_address: true
+require_unsubscribe_header: true
+max_unsubscribe_hours: 0
+allowed_email_sources:
+  - CONSPICUOUSLY_PUBLISHED
+  - OPT_IN
+entity_rules:
+  CORPORATE: REVIEW_UNLESS_CONSPICUOUS_OR_OPTIN
+  SOLE_TRADER: REQUIRE_OPT_IN
+  UNKNOWN: OWNER_REVIEW_REQUIRED
+strict_owner_review: true
+notes: "Strict CASL rules: conspicuous publication + role relevance or documented express/implied consent."

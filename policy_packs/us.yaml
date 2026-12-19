@@ -1,0 +1,19 @@
+country_code: US
+version: "2026.1"
+regime: CAN-SPAM
+default_action: ALLOW_EMAIL_WITH_OPT_OUT
+require_lia: false
+require_physical_address: true
+require_unsubscribe_header: true
+max_unsubscribe_hours: 0  # Law permits 10 business days; engine enforces immediate
+allowed_email_sources:
+  - CONSPICUOUSLY_PUBLISHED
+  - LICENSED_B2B
+  - OPT_IN
+  - MANUAL
+entity_rules:
+  CORPORATE: ALLOW
+  SOLE_TRADER: ALLOW
+  UNKNOWN: ALLOW
+strict_owner_review: false
+notes: "Accurate headers/subjects, physical postal address, instant RFC 8058 unsubscribe."
