@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import random
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -26,7 +27,7 @@ from app.models import (
     User,
     Workspace,
 )
-from app.integrations.youtube import pick_rotation_slot
+from app.integrations.youtube import ROTATION_SLOTS, pick_rotation_slot
 from app.security import get_current_user, require_roles
 from app.services.compliance import evaluate_outreach_compliance
 from app.services.discovery import run_discovery_job
@@ -210,71 +211,85 @@ def run_autopilot(
     if ws.global_paused:
         raise HTTPException(status_code=400, detail="Engine is paused. Click Resume first.")
 
-    # Auto-select and rotate across ALL high-signal live discovery strategies!
+    # 1. Choose the BEST configured live API + RANDOM city & category (up to 3 smart retries if 0 new or error!)
     from app.config import get_settings as _gs
 
     _s = _gs()
-    past_jobs = int(
-        db.execute(select(func.count(DiscoveryJob.id)).where(DiscoveryJob.workspace_id == ws.id)).scalar_one()
-    )
-    chosen_provider = body.provider
-    if chosen_provider == "auto":
+    rng = random.SystemRandom()
+
+    if body.provider == "mock":
+        provider_pool = ["mock"]
+    elif body.provider != "auto":
+        provider_pool = [body.provider]
+    else:
+        provider_pool = []
         if _s.serper_api_key:
-            serper_rotation = [
+            # Highest-intent APIs weighted higher, still diversifying every run
+            provider_pool.extend([
                 "serper_maps",
                 "serper_hiring",
                 "serper_photographers",
                 "serper_instagram",
                 "serper_directories",
                 "serper_events",
-                "youtube",
-            ]
-            chosen_provider = serper_rotation[past_jobs % len(serper_rotation)]
-        elif _s.google_places_api_key:
-            chosen_provider = "google_places"
+            ])
+        if _s.google_places_api_key:
+            provider_pool.append("google_places")
+        if _s.youtube_api_key:
+            provider_pool.append("youtube")
+        if not provider_pool:
+            provider_pool = ["youtube"]
+
+    job = None
+    chosen_provider = provider_pool[0]
+    rot_country, rot_city, rot_industry = pick_rotation_slot(rng.randrange(len(ROTATION_SLOTS)))
+    attempts = 1 if body.provider == "mock" else 3
+    used_combos: set[tuple[str, str, str]] = set()
+    last_err: str | None = None
+
+    for attempt in range(attempts):
+        chosen_provider = rng.choice(provider_pool)
+        if body.provider == "mock":
+            countries, cities, industries = body.countries, [], body.industries
+            rot_country, rot_city, rot_industry = countries[0] if countries else "US", "Global", industries[0] if industries else "Event Production"
         else:
-            chosen_provider = "youtube"
+            # Pick a random city & category we haven't tried in this run yet
+            for _ in range(10):
+                rc, rcity, rind = rng.choice(ROTATION_SLOTS)
+                if (chosen_provider, rcity, rind) not in used_combos:
+                    rot_country, rot_city, rot_industry = rc, rcity, rind
+                    break
+            used_combos.add((chosen_provider, rot_city, rot_industry))
+            countries, cities, industries = [rot_country], [rot_city], [rot_industry]
 
-    rot_country, rot_city, rot_industry = pick_rotation_slot(past_jobs)
-    use_rotation = chosen_provider != "mock"
-    countries = [rot_country] if use_rotation else body.countries
-    cities = [rot_city] if use_rotation else []
-    industries = [rot_industry] if use_rotation else body.industries
-
-    publish_event(
-        ws.id,
-        "autopilot.step",
-        {"step": 1, "total": 4, "message": f"Scanning real {rot_industry} teams in {rot_city} ({rot_country}) via {chosen_provider}..."},
-    )
-    job = run_discovery_job(
-        db,
-        ws,
-        countries=countries,
-        cities=cities,
-        industries=industries,
-        provider=chosen_provider,
-        max_results=body.max_leads,
-        actor_id=user.id,
-    )
-
-    # Safety retry: if that slot was already all duplicates in live mode, immediately try the next city!
-    if job.items_created == 0 and use_rotation and ws.execution_mode != "MOCK":
-        rot_country, rot_city, rot_industry = pick_rotation_slot(past_jobs + 1)
+        step_prefix = f"Retry {attempt}/2 · " if attempt > 0 else ""
         publish_event(
             ws.id,
             "autopilot.step",
-            {"step": 1, "total": 4, "message": f"Slot already checked — scanning {rot_industry} in {rot_city} ({rot_country})..."},
+            {"step": 1, "total": 4, "message": f"{step_prefix}Picking {chosen_provider} → {rot_industry} in {rot_city} ({rot_country})..."},
         )
-        job = run_discovery_job(
-            db,
-            ws,
-            countries=[rot_country],
-            cities=[rot_city],
-            industries=[rot_industry],
-            provider=chosen_provider,
-            max_results=body.max_leads,
-            actor_id=user.id,
-        )
+        try:
+            job = run_discovery_job(
+                db,
+                ws,
+                countries=countries,
+                cities=cities,
+                industries=industries,
+                provider=chosen_provider,
+                max_results=body.max_leads,
+                actor_id=user.id,
+            )
+            if job.items_created > 0 or body.provider == "mock":
+                break
+        except Exception as exc:
+            last_err = str(exc)
+            # Remove broken provider for remaining retries in this run
+            if chosen_provider in provider_pool and len(provider_pool) > 1:
+                provider_pool.remove(chosen_provider)
+            continue
+
+    if job is None:
+        raise HTTPException(status_code=502, detail=f"All configured discovery APIs failed. Last error: {last_err or 'unknown'}")
     publish_event(
         ws.id,
         "autopilot.step",
@@ -291,6 +306,7 @@ def run_autopilot(
 
     researched = 0
     drafts_created = 0
+    emails_sent = 0
     social_created = 0
     skipped_reached = job.items_already_reached
     from app.services.contacts import classify_email_syntax_and_mx, enrich_website_multi_page
@@ -343,7 +359,20 @@ def run_autopilot(
         if not existing_draft and contact and contact.email_normalized:
             d = generate_personalised_draft(db, ws, comp, contact, channel="EMAIL", step_number=1)
             drafts_created += 1
-            if comp.latest_score >= 80:
+            # In LIVE mode, automatically send safe, compliance-ALLOW emails (respects daily warm-up & quota caps!)
+            dec = evaluate_outreach_compliance(
+                db,
+                workspace_id=ws.id,
+                company=comp,
+                contact=contact,
+                channel="EMAIL",
+                physical_address=ws.physical_postal_address,
+            )
+            if ws.execution_mode == "LIVE" and dec.allowed:
+                ok, _msg = dispatch_single_draft(db, ws, d, force_ignore_window=True)
+                if ok:
+                    emails_sent += 1
+            elif comp.latest_score >= 80:
                 db.add(
                     ApprovalRequest(
                         workspace_id=ws.id,
@@ -434,10 +463,11 @@ def run_autopilot(
                     )
                     social_created += 1
 
+    sent_note = f" · Auto-sent {emails_sent} Gmail{'s' if emails_sent != 1 else ''}" if emails_sent > 0 else ""
     plain_summary = (
-        f"Found {job.items_created} new · Skipped {job.items_deduped} duplicates · "
-        f"Researched {researched} · Wrote {drafts_created} email{'s' if drafts_created != 1 else ''} & "
-        f"{social_created} quick IG/WA message{'s' if social_created != 1 else ''}."
+        f"[{chosen_provider} · {rot_city}] Found {job.items_created} new · Skipped {job.items_deduped} duplicates · "
+        f"Researched {researched} · Wrote {drafts_created} email{'s' if drafts_created != 1 else ''}{sent_note} & "
+        f"{social_created} quick DM{'s' if social_created != 1 else ''} ready."
     )
     emit_notification(
         db,
@@ -462,11 +492,15 @@ def run_autopilot(
     publish_event(ws.id, "data.changed", {"scope": "all", "source": "autopilot"})
     return {
         "summary": plain_summary,
+        "provider_used": chosen_provider,
+        "city": rot_city,
+        "industry": rot_industry,
         "new_companies": job.items_created,
         "duplicates_skipped": job.items_deduped,
         "already_reached_skipped": skipped_reached,
         "researched": researched,
         "emails_prepared": drafts_created,
+        "emails_sent": emails_sent,
         "social_prepared": social_created,
     }
 

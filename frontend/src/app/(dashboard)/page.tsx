@@ -21,7 +21,7 @@ export default function HomePage() {
     try {
       const res = await apiFetch("/autopilot/run", {
         method: "POST",
-        body: JSON.stringify({ max_leads: 10, countries: ["US", "UK", "CA", "AU", "AE"], industries: ["Event Production", "Wedding Production"] }),
+        body: JSON.stringify({ max_leads: 10, provider: "auto" }),
       });
       pushToast(res.summary, "ok");
       load();
