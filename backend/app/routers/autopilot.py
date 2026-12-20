@@ -2,12 +2,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import random
+import threading
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
+
+from app import db as db_module
 
 from app.agents.personalisation_agent import generate_personalised_draft
 from app.agents.qualification_agent import qualify_company
@@ -200,16 +203,61 @@ def today_feed(user: User = Depends(get_current_user), db: Session = Depends(get
     }
 
 
+_running_lock = threading.Lock()
+_running_workspaces: set[str] = set()
+
+
+def _execute_autopilot_job(workspace_id: str, user_id: str, body: AutopilotRunRequest) -> dict:
+    """Runs the full Autopilot pipeline safely using its own DB session (works sync or background thread!)."""
+    with db_module.SessionLocal() as db:
+        ws = db.get(Workspace, workspace_id)
+        if not ws:
+            return {"summary": "Workspace not found"}
+        if ws.global_paused:
+            publish_event(ws.id, "autopilot.step", {"step": 1, "total": 4, "done": True, "message": "Engine is paused. Click Resume first."})
+            return {"summary": "Engine is paused"}
+        return _run_autopilot_inner(db, ws, user_id, body)
+
+
 @router.post("/autopilot/run")
 def run_autopilot(
     body: AutopilotRunRequest,
+    sync: bool = Query(default=False, description="Run synchronously (for automated tests)."),
     user: User = Depends(require_roles("OWNER", "ADMIN", "OPERATOR")),
     db: Session = Depends(get_db),
 ):
-    """One-click full workflow: Discover -> Skip Already-Reached -> Research -> Score -> Write Email + IG/WA Drafts."""
+    """Starts the full Autopilot workflow asynchronously so Render/browsers NEVER time out with 'Failed to fetch'."""
     ws = db.get(Workspace, user.workspace_id)
     if ws.global_paused:
         raise HTTPException(status_code=400, detail="Engine is paused. Click Resume first.")
+
+    if sync or ws.execution_mode == "MOCK":
+        return _run_autopilot_inner(db, ws, user.id, body)
+
+    with _running_lock:
+        if ws.id in _running_workspaces:
+            return {"started": True, "already_running": True, "summary": "Autopilot is already running — watch the live bar above!"}
+        _running_workspaces.add(ws.id)
+
+    def _worker():
+        try:
+            _execute_autopilot_job(ws.id, user.id, body)
+        except Exception as exc:
+            publish_event(ws.id, "autopilot.step", {"step": 4, "total": 4, "done": True, "message": f"Autopilot stopped: {str(exc)[:140]}"})
+        finally:
+            with _running_lock:
+                _running_workspaces.discard(ws.id)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    publish_event(ws.id, "autopilot.step", {"step": 1, "total": 4, "message": "Autopilot started — choosing the best API, random city & niche..."})
+    return {
+        "started": True,
+        "summary": "Autopilot started in the background! Watch the live progress bar at the top — your screen will update automatically.",
+    }
+
+
+def _run_autopilot_inner(db: Session, ws: Workspace, user_id: str, body: AutopilotRunRequest) -> dict:
+    """One-click full workflow: Choose Best API -> Random City/Category -> Discover -> Research -> Score -> Send/Draft."""
 
     # 1. Choose the BEST configured live API + RANDOM city & category (up to 3 smart retries if 0 new or error!)
     from app.config import get_settings as _gs
@@ -277,7 +325,7 @@ def run_autopilot(
                 industries=industries,
                 provider=chosen_provider,
                 max_results=body.max_leads,
-                actor_id=user.id,
+                actor_id=user_id,
             )
             if job.items_created > 0 or body.provider == "mock":
                 break
@@ -481,7 +529,7 @@ def run_autopilot(
         db,
         workspace_id=ws.id,
         actor_type="USER",
-        actor_id=user.id,
+        actor_id=user_id,
         action="AUTOPILOT_RUN_COMPLETED",
         resource_type="workspace",
         resource_id=ws.id,

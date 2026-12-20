@@ -21,12 +21,12 @@ export default function HomePage() {
     try {
       const res = await apiFetch("/autopilot/run", {
         method: "POST",
-        body: JSON.stringify({ max_leads: 10, provider: "auto" }),
+        body: JSON.stringify({ max_leads: 8, provider: "auto" }),
       });
-      pushToast(res.summary, "ok");
+      pushToast(res.summary || "Autopilot started!", "ok");
       load();
     } catch (e: any) {
-      pushToast(e.message || "Could not run Autopilot.", "warn");
+      pushToast(e.message || "Could not start Autopilot.", "warn");
     } finally {
       setRunning(false);
     }
