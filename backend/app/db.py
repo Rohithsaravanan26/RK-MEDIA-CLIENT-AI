@@ -86,6 +86,18 @@ def init_db() -> None:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
     Base.metadata.create_all(bind=engine)
+    if engine.dialect.name == "postgresql":
+        # Safe idempotent column widenings for existing Neon Postgres tables
+        for stmt in (
+            "ALTER TABLE assisted_action_queue ALTER COLUMN action_url TYPE TEXT",
+            "ALTER TABLE message_drafts ALTER COLUMN tracked_portfolio_url TYPE TEXT",
+            "ALTER TABLE message_drafts ALTER COLUMN quote_link_url TYPE TEXT",
+        ):
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text(stmt))
+            except Exception:
+                pass
 
 
 def get_db() -> Generator[Session, None, None]:

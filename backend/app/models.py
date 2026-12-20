@@ -385,8 +385,8 @@ class MessageDraft(Base):
     body_text: Mapped[str] = mapped_column(Text, default="")
     cited_fact_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     matched_portfolio_asset_id: Mapped[str | None] = mapped_column(ForeignKey("portfolio_assets.id", ondelete="SET NULL"), nullable=True)
-    tracked_portfolio_url: Mapped[str | None] = mapped_column(String(600), nullable=True)
-    quote_link_url: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    tracked_portfolio_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    quote_link_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     validation_status: Mapped[str] = mapped_column(String(32), default="PENDING")
     # PENDING|PASSED|FAILED_CITATION|FAILED_COMPLIANCE|APPROVED|REJECTED|SENT
     validation_issues_json: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -405,7 +405,7 @@ class AssistedActionQueue(Base):
     contact_id: Mapped[str | None] = mapped_column(ForeignKey("contacts.id", ondelete="SET NULL"), nullable=True)
     channel: Mapped[str] = mapped_column(String(32), nullable=False)  # INSTAGRAM_ASSISTED|WHATSAPP_ASSISTED|LINKEDIN_ASSISTED|CONTACT_ENRICH
     draft_text: Mapped[str] = mapped_column(Text, default="")
-    action_url: Mapped[str | None] = mapped_column(String(700), nullable=True)
+    action_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     priority_score: Mapped[int] = mapped_column(Integer, default=50)
     status: Mapped[str] = mapped_column(String(24), default="PENDING")  # PENDING|SENT_CONFIRMED|SKIPPED
     completed_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
